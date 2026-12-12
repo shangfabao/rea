@@ -1,13 +1,12 @@
 import { artifactFamilyClusteringSummaryViewResultSchema } from "./summarySchemas/artifactFamilyClusteringSummarySchema.js";
+import { nativeInventoryOperationSchema } from "../native/nativeInventory.js";
 import {
   NATIVE_INVENTORY_OPERATIONS,
-  nativeInventoryOperationSchema,
-} from "../native/nativeInventory.js";
-import {
   NATIVE_OBSERVATION_OPERATIONS,
   type NativeObservationOperation,
-} from "../native/nativeObservation.js";
+} from "../native/nativeOperations.js";
 import { z } from "zod";
+import type { RetainedViewOperationName } from "./retainedViewOperations.js";
 import { knownCoverageStatusSchema } from "../coverage.js";
 import { digestSchema, prefixedDigestSchema } from "../digests.js";
 import { jsonObjectSchema, jsonValueSchema } from "../jsonValue.js";
@@ -305,6 +304,7 @@ import { nativeObservationSummaryViewResultSchemas } from "./summarySchemas/nati
 import { nativeProcedureReferencesSummaryViewResultSchema } from "./summarySchemas/nativeProcedureReferencesSummarySchema.js";
 import { nativeValueTraceSummaryViewResultSchema } from "./summarySchemas/nativeValueTraceSummarySchema.js";
 import { debPackageSummaryViewResultSchema } from "./summarySchemas/debPackageSummarySchema.js";
+import { sqliteDatabaseSummaryViewResultSchema } from "./summarySchemas/sqliteDatabaseSummarySchema.js";
 import { peImportsSummaryViewResultSchema } from "./summarySchemas/peImportsSummarySchema.js";
 import { peResourcesSummaryViewResultSchema } from "./summarySchemas/peResourcesSummarySchema.js";
 import { nugetNupkgSummaryViewResultSchema } from "./summarySchemas/nugetNupkgSummarySchema.js";
@@ -441,6 +441,7 @@ export {
   rustBinarySummaryViewResultSchema,
   sourceToBundlePageViewResultSchema,
   sourceToBundleSummaryViewResultSchema,
+  sqliteDatabaseSummaryViewResultSchema,
   uefiExtractionPageViewResultSchema,
   uefiExtractionSummaryViewResultSchema,
   uefiFirmwarePageViewResultSchema,
@@ -473,6 +474,7 @@ const viewResultBase = {
     "trace_web_source_location",
     "inspect_python_pyc",
     "inspect_deb_package",
+    "inspect_sqlite_database",
     "inspect_nuget_nupkg",
     "inspect_vsix_package",
     "inspect_baml",
@@ -525,7 +527,7 @@ const viewResultBase = {
     "match_native_functions",
     "procedure_references",
     "inspect_evtx_archive",
-  ]),
+  ] as const satisfies readonly RetainedViewOperationName[]),
 } as const;
 
 const nativeObservationSummaryViewResultSchema = z.discriminatedUnion(
@@ -858,6 +860,7 @@ export const analysisViewResultSchema = z.discriminatedUnion("kind", [
     uefiExtractionSummaryViewResultSchema,
     pythonPycSummaryViewResultSchema,
     debPackageSummaryViewResultSchema,
+    sqliteDatabaseSummaryViewResultSchema,
     nativeExportsSummaryViewResultSchema,
     peImportsSummaryViewResultSchema,
     peResourcesSummaryViewResultSchema,
