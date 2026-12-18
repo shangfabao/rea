@@ -6,6 +6,8 @@ import { recognitionInput } from "../../../tests/fixtures/artifactFormatRecognit
 
 import { describe, expect, it } from "vitest";
 
+import { parseBinaryTarget } from "../../application/BinaryTargetResolver.js";
+
 import { createTestTempFile } from "../../../tests/fixtures/temporaryDirectory.js";
 import { recognizeArtifactFormat } from "../../domain/artifactFormatRecognition.js";
 import {
@@ -63,6 +65,38 @@ describe("media asset recognition", () => {
     expect(recognizeArtifactFormat(recognitionInput(bytes))).toMatchObject({
       state: "recognized",
       format,
+    });
+  });
+
+  it("claims a Bink 2 magic-only header and resolves the file as bink2", async () => {
+    const bytes = Buffer.from("KB2", "latin1");
+    expect(recognizeArtifactFormat(recognitionInput(bytes))).toMatchObject({
+      state: "recognized",
+      format: "bink2",
+    });
+    const path = await write("magic-only.bin", bytes);
+    expect(await parseBinaryTarget(path)).toMatchObject({
+      ok: true,
+      value: { format: "bink2" },
+    });
+  });
+
+  it("does not claim a Bink 2 header whose revision is out of range", () => {
+    const bytes = Buffer.from("KB2A", "latin1");
+    expect(recognizeArtifactFormat(recognitionInput(bytes))?.format).not.toBe(
+      "bink2",
+    );
+  });
+
+  it("reports a Bink 2 magic-only header as truncated", async () => {
+    const bytes = Buffer.from("KB2", "latin1");
+    await expect(read("bink2", bytes)).rejects.toMatchObject({
+      parseFailure: {
+        kind: "truncated",
+        format: "bink2",
+        offset: 0,
+        extent: { availableBytes: 3, requiredBytes: 44 },
+      },
     });
   });
 
@@ -350,6 +384,46 @@ describe("Ogg Opus headers", () => {
         "pages/1.bin",
       ]);
       expect(result.coverage[0]?.status).toBe("unknown");
+    },
+  );
+
+  it.each([
+    [-1n, -1n, undefined],
+    [42n, 0n, 47],
+    [-1n, 0n, 330],
+  ] as const)(
+    "checks granules %s and %s on unfinished OpusTags pages",
+    async (first, middle, invalidOffset) => {
+      const tags = opusTagsPacket(Buffer.alloc(280, 0x41), [
+        Buffer.alloc(260, 0x42),
+      ]);
+      const audio = oggPage(4, 960n, Buffer.from([0xfc, 1, 2]), 4);
+      const result = await read(
+        "ogg-opus",
+        Buffer.concat([
+          oggPage(0, 0n, opusHeadPacket(), 2),
+          oggPage(1, first, tags.subarray(0, 255), 0),
+          oggPage(2, middle, tags.subarray(255, 510), 1),
+          oggPage(3, 0n, tags.subarray(510), 1),
+          audio,
+        ]),
+      );
+      if (invalidOffset === undefined)
+        expect(result.coverage[0]?.limitations).toEqual([]);
+      else {
+        expectCoverageLimitation(
+          result,
+          "OpusTags granule position must be -1",
+        );
+        expect(result.coverage[0]?.limitations).toEqual([
+          expect.stringContaining(`offset ${String(invalidOffset)}.`),
+        ]);
+      }
+      expect(result.metadata).toMatchObject({
+        vendor: "A".repeat(280),
+        pages_read: 4,
+      });
+      expect(result.contents.get("audio.bin")).toEqual(audio);
     },
   );
 
