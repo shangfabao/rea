@@ -10,6 +10,7 @@ import { parseBinaryTarget } from "../../application/BinaryTargetResolver.js";
 
 import { createTestTempFile } from "../../../tests/fixtures/temporaryDirectory.js";
 import { recognizeArtifactFormat } from "../../domain/artifactFormatRecognition.js";
+import { isTruncatedRiffXma2Selection } from "../../domain/mediaAssetFormats.js";
 import {
   MediaAssetArtifactReader,
   type MediaAssetFormat,
@@ -97,6 +98,105 @@ describe("media asset recognition", () => {
         offset: 0,
         extent: { availableBytes: 3, requiredBytes: 44 },
       },
+    });
+  });
+
+  it("claims an Ogg capture header cut before OpusHead and resolves the file as ogg-opus", async () => {
+    const bytes = Buffer.from("OggS", "latin1");
+    expect(recognizeArtifactFormat(recognitionInput(bytes))).toMatchObject({
+      state: "recognized",
+      format: "ogg-opus",
+    });
+    const path = await write("magic-only.ogg", bytes);
+    expect(await parseBinaryTarget(path)).toMatchObject({
+      ok: true,
+      value: { format: "ogg-opus" },
+    });
+  });
+
+  it("reports an Ogg capture header cut before its first page as truncated", async () => {
+    const bytes = Buffer.from("OggS", "latin1");
+    await expect(read("ogg-opus", bytes)).rejects.toMatchObject({
+      parseFailure: {
+        kind: "truncated",
+        format: "ogg-opus",
+        offset: 0,
+        extent: { availableBytes: 4, requiredBytes: 27 },
+      },
+    });
+  });
+
+  it("only claims an incomplete Ogg Opus identifier at the measured file end", () => {
+    const bytes = oggOpusFixture();
+    const prefix = bytes.subarray(0, 31);
+    expect(recognizeArtifactFormat(recognitionInput(prefix))?.format).toBe(
+      "ogg-opus",
+    );
+    expect(
+      recognizeArtifactFormat({ prefix, fileSize: bytes.length })?.format,
+    ).not.toBe("ogg-opus");
+  });
+
+  it("does not claim a cut Ogg identifier whose observed bytes are not Opus", () => {
+    const bytes = oggOpusFixture().subarray(0, 31);
+    bytes.write("Vor", 28, "latin1");
+    expect(recognizeArtifactFormat(recognitionInput(bytes))?.format).not.toBe(
+      "ogg-opus",
+    );
+  });
+
+  it("does not claim a cut Ogg segment table that proves a shorter first packet", () => {
+    const bytes = oggOpusFixture().subarray(0, 28);
+    bytes[26] = 2;
+    bytes[27] = 7;
+    expect(recognizeArtifactFormat(recognitionInput(bytes))?.format).not.toBe(
+      "ogg-opus",
+    );
+  });
+
+  it("keeps codec identity unknown for a RIFF prefix without the complete tag", () => {
+    const whole = riffXma2Fixture();
+    for (const length of [4, 8, 12, 16, 20, 21]) {
+      const bytes = whole.subarray(0, length);
+      expect(recognizeArtifactFormat(recognitionInput(bytes))?.format).not.toBe(
+        "riff-xma2",
+      );
+      expect(isTruncatedRiffXma2Selection("audio.XMA", bytes, length)).toBe(
+        true,
+      );
+      expect(
+        isTruncatedRiffXma2Selection("audio.xma2", bytes, whole.length),
+      ).toBe(false);
+      expect(isTruncatedRiffXma2Selection("audio.wav", bytes, length)).toBe(
+        false,
+      );
+    }
+    const incompatible = Buffer.from(whole.subarray(0, 12));
+    incompatible.write("AVI ", 8, "latin1");
+    expect(
+      isTruncatedRiffXma2Selection(
+        "audio.xma",
+        incompatible,
+        incompatible.length,
+      ),
+    ).toBe(false);
+  });
+
+  it("reports a physically short first RIFF chunk header with its actual extent", async () => {
+    const bytes = riffXma2Fixture().subarray(0, 16);
+    await expect(read("riff-xma2", bytes)).rejects.toMatchObject({
+      parseFailure: {
+        kind: "truncated",
+        format: "riff-xma2",
+        offset: 12,
+        field: "fmt chunk header",
+        extent: { availableBytes: 4, requiredBytes: 8 },
+      },
+    });
+    const emptyForm = Buffer.from(bytes);
+    emptyForm.writeUInt32LE(4, 4);
+    await expect(read("riff-xma2", emptyForm)).rejects.toMatchObject({
+      parseFailure: { kind: "malformed", offset: 12 },
     });
   });
 
