@@ -1,11 +1,18 @@
 import { hasBamlHeader } from "./managed/baml.js";
 import { LABVIEW_RSRC_MAGIC } from "./labview/labviewArtifact.js";
 import type { ArtifactFormatId } from "./artifactGraph.js";
-import { hasAndroidBootImageMagic } from "./androidBootImageFormat.js";
-import { hasAndroidDtboMagic } from "./firmware/androidDtboFormat.js";
+import {
+  ANDROID_BOOT_MAGIC,
+  hasAndroidBootImageMagic,
+  hasAndroidBootImageMagicPrefix,
+} from "./androidBootImageFormat.js";
+import {
+  hasAndroidDtboMagic,
+  hasTruncatedAndroidDtboMagic,
+} from "./firmware/androidDtboFormat.js";
 import { hasBinaryPlistHeaderPrefix } from "./apple/appleArchiveFormat.js";
-import { hasImage4Prefix } from "./apple/image4.js";
-import { hasApplePefMagic } from "./apple/pef.js";
+import { hasImage4Prefix, image4TruncatedMagicPrefix } from "./apple/image4.js";
+import { hasApplePefMagic, hasTruncatedApplePefMagic } from "./apple/pef.js";
 import {
   hasDfuSePrefix,
   isDfuSeFile,
@@ -50,7 +57,11 @@ import { amigaHunkPrefixDecision } from "./amigaHunk.js";
 import { hasBfltMagic } from "./bfltExecutable.js";
 import { hasMqlProgramMagic } from "./mqlProgram.js";
 import { hasNroMagic, hasNsoMagic } from "./switchExecutable.js";
-import { hasUnityFsHeader } from "./unityfsFormat.js";
+import {
+  hasUnityFsHeader,
+  hasUnityFsHeaderPrefix,
+  UNITYFS_SIGNATURE,
+} from "./unityfsFormat.js";
 import { hasMftFileRecordHeader } from "./windows/ntfsMft.js";
 import {
   hasMamSignature,
@@ -90,10 +101,11 @@ import {
   hasBink2Header,
   hasOggOpusHeader,
   hasRiffXma2Header,
+  hasTruncatedVulkanPipelineCacheMagic,
   hasVulkanPipelineCacheHeader,
 } from "./mediaAssetFormats.js";
 import { hasWxapkgEncryptedMagic, hasWxapkgMagic } from "./wxapkgFormat.js";
-import { swfSignature } from "./swfSignature.js";
+import { swfSignature, truncatedSwfSignature } from "./swfSignature.js";
 import { hasZipSignature } from "./zipPackageFormat.js";
 
 export const STANDALONE_ARTIFACT_FORMATS = [
@@ -208,13 +220,24 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
       ? undefined
       : { state: "recognized", format: "tar" },
   when("godot-pck", hasGodotPckHeader),
-  when("unityfs", hasUnityFsHeader),
+  ({ prefix, fileSize }) =>
+    hasUnityFsHeader(prefix) ||
+    (fileSize < UNITYFS_SIGNATURE.length && hasUnityFsHeaderPrefix(prefix))
+      ? { state: "recognized", format: "unityfs" }
+      : undefined,
   when(
     "wxapkg",
     (prefix) => hasWxapkgEncryptedMagic(prefix) || hasWxapkgMagic(prefix),
   ),
-  when("apple-img4", hasImage4Prefix),
-  when("apple-pef", hasApplePefMagic),
+  ({ prefix, fileSize }) =>
+    hasImage4Prefix(prefix) ||
+    image4TruncatedMagicPrefix(prefix, fileSize) !== undefined
+      ? { state: "recognized", format: "apple-img4" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasApplePefMagic(prefix) || hasTruncatedApplePefMagic(prefix, fileSize)
+      ? { state: "recognized", format: "apple-pef" }
+      : undefined,
   when("mql-program", hasMqlProgramMagic),
   when("romfs", hasRomfsMagic),
   ({ prefix }) => {
@@ -239,7 +262,11 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
       : undefined,
   when("riff-xma2", hasRiffXma2Header),
   when("bink2", hasBink2Header),
-  when("vulkan-pipeline-cache", hasVulkanPipelineCacheHeader),
+  ({ prefix, fileSize }) =>
+    hasVulkanPipelineCacheHeader(prefix) ||
+    hasTruncatedVulkanPipelineCacheMagic(prefix, fileSize)
+      ? { state: "recognized", format: "vulkan-pipeline-cache" }
+      : undefined,
   when("uimage", hasUImageMagic),
   ({ prefix }) => {
     const mcuboot = recognizeMcubootPrefix(prefix);
@@ -250,8 +277,17 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
   },
   when("nso", hasNsoMagic),
   when("nro", hasNroMagic),
-  when("android-boot-image", hasAndroidBootImageMagic),
-  when("android-dtbo", hasAndroidDtboMagic),
+  ({ prefix, fileSize }) =>
+    hasAndroidBootImageMagic(prefix) ||
+    (fileSize < ANDROID_BOOT_MAGIC.length &&
+      hasAndroidBootImageMagicPrefix(prefix))
+      ? { state: "recognized", format: "android-boot-image" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasAndroidDtboMagic(prefix) ||
+    hasTruncatedAndroidDtboMagic(prefix, fileSize)
+      ? { state: "recognized", format: "android-dtbo" }
+      : undefined,
   when("android-vbmeta", hasAndroidVbmetaMagic),
   whenClaimed("android-ota-payload", recognizeAndroidOtaPayload),
   whenClaimed("ubi-image", recognizeUbiImage),
@@ -318,7 +354,11 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
     "windows-prefetch",
     (prefix) => hasPrefetchSignature(prefix) || hasMamSignature(prefix),
   ),
-  when("swf", (prefix) => swfSignature(prefix) !== undefined),
+  ({ prefix, fileSize }) =>
+    swfSignature(prefix) !== undefined ||
+    truncatedSwfSignature(prefix, fileSize) !== undefined
+      ? { state: "recognized", format: "swf" }
+      : undefined,
   when("ntfs-mft", hasMftFileRecordHeader),
   when("systemd-journal", hasSystemdJournalHeader),
   ({ prefix, fileSize }) =>
