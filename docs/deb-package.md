@@ -37,15 +37,25 @@ Provides, and Enhances are parsed into groups of alternatives with version
 operators and architecture qualifiers. Missing optional fields stay `null`,
 not empty lists or empty strings.
 
-`conffiles` and `md5sums` report presence and line counts. Maintainer scripts
-(`preinst`, `postinst`, `prerm`, `postrm`, `config`) report only the
-interpreter line and byte length. Script text is not returned and is never
-executed. The `triggers` file is a dpkg directive list, not a maintainer
+`conffiles` and `md5sums` report presence and counts of lines that contain a
+non-whitespace character; blank and whitespace-only lines are not counted.
+Maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`, `config`) report
+only the interpreter line and byte length. Script text is not returned and is
+never executed. The `triggers` file is a dpkg directive list, not a maintainer
 script, so it is not counted here.
 
 `data_entries` inventories data.tar paths with type, mode, size, owner, and
 symlink or hardlink target. `md5sums_cross_check` compares listed md5sums
 paths to file entries in that inventory; it does not hash file contents.
+
+When `md5sums_cross_check` is `null`, check `control.md5sums` before
+interpreting the result. A missing file has `present: false` and
+`count: null`. A file with invalid UTF-8 has `present: true` and
+`count: null`, with `partial` coverage and a `malformed` issue for `md5sums`.
+
+An empty, readable `md5sums` has `count: 0` and still produces a cross-check.
+For example, with two regular files in the data inventory, `listed` is 0
+and `missing_from_md5sums` is 2 even when coverage is `complete`.
 
 gzip, Zstandard, xz, and uncompressed control/data members are decoded
 in-process. xz uses `@napi-rs/lzma` under the same `max_control_bytes` and
