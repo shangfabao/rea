@@ -378,6 +378,18 @@ class WebsiteLinkTransportChecks(unittest.TestCase):
             sha = "a" * 40
             self.assertEqual(AUDIT.probe_url(f"https://github.com/example/project/tree/{sha}")["status"], "ok")
 
+    def test_authenticated_repository_lookup_does_not_imply_public_access(self):
+        for payload, status in (
+            ({"private": True}, "broken"),
+            ({"visibility": "private"}, "broken"),
+            ({"visibility": "internal", "private": False}, "broken"),
+            ({"visibility": "public", "private": False}, "ok"),
+        ):
+            with self.subTest(payload=payload), patch.object(AUDIT, "github_api", return_value=payload) as lookup:
+                report = AUDIT.probe_url("https://github.com/example/project")
+                self.assertEqual(report["status"], status)
+                lookup.assert_called_once_with("repos/example/project")
+
     def test_repository_urls_keep_the_repository_lookup(self):
         sha = "a" * 40
         for value, endpoint, response in (
@@ -479,6 +491,17 @@ class WebsiteLinkTransportChecks(unittest.TestCase):
                 self.assertEqual(report["status"], "broken")
                 self.assertIn("empty ref", report["reason"])
                 lookup.assert_not_called()
+
+    def test_symlink_evidence_does_not_confirm_a_github_directory(self):
+        sha = "a" * 40
+        for route, expected in (("tree", "unknown"), ("blob", "ok"), ("raw", "ok")):
+            with self.subTest(route=route), patch.object(
+                AUDIT, "github_api", return_value={"type": "symlink", "target": "../docs"}
+            ):
+                report = AUDIT.probe_url(f"https://github.com/example/project/{route}/{sha}/link")
+                self.assertEqual(report["status"], expected)
+                if route == "tree":
+                    self.assertIn("symlink", report["reason"])
 
     def test_github_tree_routes_require_a_directory(self):
         sha = "a" * 40

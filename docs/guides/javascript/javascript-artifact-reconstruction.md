@@ -120,6 +120,17 @@ selected dependency files. First-party priority applies only to unscoped analysi
 Recovered syntax or incomplete semantic examination keeps Electron coverage
 partial even when useful windows or IPC facts were retained.
 
+When both `browser_windows` and `ipc.operations` are zero, check
+`normalized_result.summary.electron_semantics`. Three single-file examples
+give the same two counts:
+
+- With only `require("node:path")`, the field is absent.
+- With only `require("electron")`, it is `empty`. REA found an Electron
+  reference but recovered no boundary facts.
+- If that file also exposes a literal API through Electron's
+  `contextBridge.exposeInMainWorld`, it can report `recovered` with
+  `context_bridge_apis: 1`. The two zero counts alone would miss that API.
+
 For a question about known entry sources, supply exact artifact-relative file
 paths in `source_paths`, or repeat `--source-path` on either CLI route:
 
@@ -165,6 +176,15 @@ count at zero and adds no unselected-source caveat. Every relevant file keeps it
 original inventory identity; unselected files report `text_status:
 "outside-analysis-scope"`. Application coverage is partial while any file
 remains outside scope.
+
+To inventory Electron bridge APIs across a large application, try
+`--semantic-analysis structure-only` without a path filter first. Suppose
+`preload.cjs` and `extra.cjs` each call `contextBridge.exposeInMainWorld`
+with a different literal key. Adding `--source-path preload.cjs` leaves
+only the first `context-bridge-api` node in `normalized_result.graph.nodes`.
+If `source_selection.unselected_files` is positive, widen the selection
+before treating the list as complete. Switching to full semantic analysis
+with the same path filter still skips the second file.
 
 An import from a selected source can still resolve to an unselected file.
 For example, suppose `main.js` imports `./dep.js` and `dep.js` imports
@@ -771,6 +791,14 @@ are absent.
 
 Source-map contents are parsed as local input. The graph stores original source names and optional content digests, not raw `sourcesContent` text.
 
+A `source-module` node can survive a mapping error. For example, in a
+version 3 map with `sources: ["answer.ts"]`, replacing `mappings: "AAAA"`
+with `mappings: "!"` still leaves `answer.ts` in the graph. Check
+`normalized_result.graph.coverage.status` and the `unknown` node for
+`parse-local-source-map`. Coverage becomes `partial` and the limitation
+identifies `mappings`. The retained source name alone cannot establish
+an original position.
+
 When a local `.map` file starts with the anti-XSSI prefix `)]}'`, open the
 complete result with `--detail complete`. In
 `normalized_result.graph.nodes[].observations[]`, find the
@@ -780,6 +808,16 @@ truncated before its line terminator. If a newline follows the prefix
 and the remaining text is just `{`, REA reports invalid JSON instead.
 Retrieve the complete map before drawing conclusions about original
 sources. Both cases leave the map unavailable in the application graph.
+
+An Electron `handles` edge records a registration call in source. For
+example, with `protocol` and `session` imported from Electron, both
+`protocol.handle("omitted")` and
+`session.defaultSession.protocol.handle("missing", null)` contribute to
+`normalized_result.summary.protocol_registrations` even though neither
+supplies a callable handler. The legacy call
+`protocol.registerStringProtocol("legacy", null)` contributes no edge.
+Check the `url-scheme` observation's `evidence.limitations` before treating
+a scheme as reachable or successfully registered.
 
 Only explicitly present BrowserWindow values are observations. REA does not
 substitute version-dependent Electron defaults for omitted `webPreferences`.
@@ -964,6 +1002,22 @@ channel; a renderer send pairs only with one unique `ipcMain.on`/`once`/`addList
 candidate. Dynamic channels are never paired, and multiple compatible handlers
 are reported as ambiguous without adding a caller-to-handler edge. A matching
 channel still does not prove registration order, reachability, or runtime use.
+
+In `normalized_result.summary.ipc`, the pairing counts can add up to
+less than `renderer_transmissions`. For example, consider these calls
+with only an `ipcMain.handle("save", handler)` registration:
+
+```js
+ipcRenderer.send("save");
+ipcRenderer.invoke("save");
+ipcRenderer.send(process.env.CHANNEL);
+```
+
+All three count as transmissions. The invocation pairs, the literal send
+is unpaired, and the dynamic send falls outside the literal pairing counts.
+Adding `ipcMain.on(process.env.CHANNEL, listener)` moves the literal send
+from `unpaired_literal_renderer_transmissions` to
+`ambiguous_renderer_transmissions`. The invocation stays paired.
 
 Native-addon call bindings consume the same loader identity and normalized
 arguments as dependency analysis, including optional calls. Local methods or
@@ -1209,6 +1263,15 @@ node ceiling omits endpoints, even an empty relation list leaves relationship
 coverage unknown. The graph reports `coverage.omitted_relations: null` when the
 node ceiling stops retention.
 
+When comparing partial graphs, keep the order of `--source-path` flags
+fixed. For example, let `a.mjs` and `b.mjs` each export one constant.
+With `--source-path a.mjs --source-path b.mjs --max-semantic-nodes 1`,
+the only node in `normalized_result.semantic_graph.nodes` is the module
+for `a.mjs`. Reversing the paths gives that slot to `b.mjs` even though
+both files are unchanged. Replacing the application limit with
+`--max-semantic-nodes-per-file 1` retains one module node per file in
+either order. Semantic coverage remains partial in all four runs.
+
 Unknown records have independent defaults of 100000 across the application and
 20000 per source. Select `max_semantic_unknowns` and
 `max_semantic_unknowns_per_file` (CLI: `--max-semantic-unknowns` and
@@ -1346,6 +1409,21 @@ Refusal evidence distinguishes those source values and retains condition names
 from unmatched nested targets rather than reporting array indices.
 For imports and requires, the active Node conditions include `module-sync`;
 earlier active conditions retain precedence over later ones.
+
+To check which target an array selected for `import "demo"`, find the
+`imports` edge with `properties.kind: "static-import"` and
+`properties.specifier: "demo"` in `normalized_result.graph.edges`.
+The same statement can also produce a module link with
+`properties.module_link_kind: "import"`. Counting both as separate
+attempts would overstate how many targets REA tried.
+
+For example, suppose the package contains only `package.json` and
+`ok.mjs`. With `"exports": ["../missing.mjs", "./ok.mjs"]`, the invalid
+first target is skipped and `properties.resolved_path` points to
+`node_modules/demo/ok.mjs`. Changing just the first entry to
+`"./missing.mjs"` selects a valid but absent file. The edge then reports
+`resolution_status: "not-found"` and `resolved_path: null`, even though
+`ok.mjs` is still present.
 
 Package self-references use the importer's enclosing package scope before
 installed dependencies. ESM requires the parsed package name to equal the
