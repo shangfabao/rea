@@ -630,7 +630,7 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       retry: covered(
         test(
           "tests/boundary/providers/hopper/hopperClient.cleanupRetry.test.ts",
-          "retries a failed lease release after document, process, and runtime cleanup are confirmed",
+          "keeps only the lease after the process stops when startup cleanup first fails at the %s",
         ),
       ),
     },
@@ -1453,6 +1453,15 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       ),
     ),
     SHARED_INSPECTION_CANCEL,
+  ),
+  "rea-solidity-source-map": inProcess(
+    covered(
+      test(
+        "tests/boundary/mcp/soliditySourceMapMcpCli.test.ts",
+        "maps the same PCs through CLI and stdio MCP",
+      ),
+    ),
+    typedFailures("src/evm/SoliditySourceMapProvider.test.ts"),
   ),
   "rea-solidity-metadata": inProcess(
     covered(
