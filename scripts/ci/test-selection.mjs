@@ -9,7 +9,11 @@ import {
   quotedSourceText,
   tokenize,
 } from "../verify/source-tokens.mjs";
-import { PR_CI_HEALTH_INPUTS, SHARED_BOUNDARY } from "./scopes.mjs";
+import {
+  FULL_COVERAGE_REPORT_INPUTS,
+  PR_CI_HEALTH_INPUTS,
+  SHARED_BOUNDARY,
+} from "./scopes.mjs";
 
 export const SELECTION_CAP = 400;
 const SHADOW_CAP = 600;
@@ -191,6 +195,15 @@ const PR_CI_HEALTH_TESTS = [
   "tests/boundary/filesystem/ciPrHealthHeadLookup.test.ts",
 ];
 const EXPLICIT_TEST_OWNERS = [
+  ...FULL_COVERAGE_REPORT_INPUTS.flatMap((path) =>
+    [
+      "tests/boundary/filesystem/ciChangeScope.test.ts",
+      "tests/boundary/filesystem/ciCoverageReports.test.ts",
+      "tests/boundary/filesystem/ciFeedback.test.ts",
+      "tests/boundary/filesystem/ciRequiredLanes.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+    ].map((test) => [path, test]),
+  ),
   ...PR_CI_HEALTH_INPUTS.flatMap((path) =>
     PR_CI_HEALTH_TESTS.map((test) => [path, test]),
   ),
@@ -340,8 +353,9 @@ const isProse = (path) =>
     !DOCS_CODE.test(path) &&
     !path.endsWith("/package.json")) ||
   path.startsWith("licenses/");
+const isFixturePath = (path) => path.startsWith("tests/fixtures/");
 const isTraceableFixture = (path) =>
-  path.startsWith("tests/fixtures/") &&
+  isFixturePath(path) &&
   !isTest(path) &&
   !isProse(path) &&
   !isCheckerInput(path) &&
@@ -352,6 +366,7 @@ const ERROR_CLASSIFICATION = /^src\/domain\/analysisError/u;
 const untracedInput = (path) =>
   !isTest(path) &&
   SHARED_BOUNDARY.test(path) &&
+  !FULL_COVERAGE_REPORT_INPUTS.includes(path) &&
   !PR_CI_HEALTH_INPUTS.includes(path)
     ? `Shared boundary: ${path}`
     : !isTest(path) && ERROR_CLASSIFICATION.test(path)
@@ -490,7 +505,7 @@ const fixtureUrlDirectory = (path, source, tokens, index) => {
   const decoded = moduleUrlPath(prefix);
   if (!decoded) return undefined;
   const directory = posix.join(posix.dirname(path), decoded);
-  return directory.startsWith("tests/fixtures/") ? directory : undefined;
+  return isFixturePath(directory) ? directory : undefined;
 };
 
 const referencesOf = (path, source) => {
@@ -534,20 +549,39 @@ const referencesOf = (path, source) => {
   };
 };
 
+const mayImport = (file, source, targets) => {
+  if (/%[\da-fA-F]{2}/u.test(source)) return true;
+  for (const target of targets) {
+    const stem = posix.basename(target).replace(/\.m?ts$/u, ".");
+    if (source.includes(stem) || file.includes(stem)) return true;
+  }
+  return false;
+};
+
 export function traceAffectedTests({ files, snapshot }) {
   const untraced = files.flatMap((path) => untracedInput(path) ?? []);
 
   const tracked = snapshot.list();
   const trackedSet = new Set(tracked);
+  for (const path of files)
+    if (FULL_COVERAGE_REPORT_INPUTS.includes(path) && !trackedSet.has(path))
+      untraced.push(`Missing coverage reporter ${path}`);
   const tests = tracked.filter(isTest);
   const helpers = tracked.filter(isHelper);
   const sources = snapshot.read([...tests, ...helpers]);
-  const references = new Map(
-    [...tests, ...helpers].map((path) => [
-      path,
-      referencesOf(path, sources.get(path) ?? ""),
-    ]),
-  );
+  const references = new Map();
+  const sourceOf = (file) => sources.get(file) ?? "";
+  const referencesFor = (file) => {
+    if (!references.has(file))
+      references.set(file, referencesOf(file, sourceOf(file)));
+    return references.get(file);
+  };
+  const candidateImports = (file, targets) =>
+    references.has(file) || mayImport(file, sourceOf(file), targets)
+      ? referencesFor(file).imports
+      : undefined;
+  const importsAny = (file, targets) =>
+    candidateImports(file, targets)?.some((target) => targets.has(target));
 
   const selected = new Map();
   const select = (path, reason) => {
@@ -573,22 +607,23 @@ export function traceAffectedTests({ files, snapshot }) {
     for (const test of tests)
       if (
         directories.has(posix.dirname(test)) &&
-        /\breaddir(?:Sync)?\s*\(/u.test(sources.get(test) ?? "")
+        /\breaddir(?:Sync)?\s*\(/u.test(sourceOf(test))
       )
         select(test, "beside");
   }
 
   const isNamedTarget = (path) =>
-    isTest(path) ||
-    path.startsWith("scripts/") ||
-    path.startsWith("tests/fixtures/");
+    isTest(path) || path.startsWith("scripts/") || isFixturePath(path);
   const mentionsPath = (file, path) =>
-    (sources.get(file) ?? "").includes(path) ||
-    references
-      .get(file)
-      .fixtureDirectories.some((directory) => path.startsWith(directory));
+    sourceOf(file).includes(path) ||
+    (isFixturePath(path) &&
+      sourceOf(file).includes("URL") &&
+      sourceOf(file).includes("${") &&
+      referencesFor(file).fixtureDirectories.some((directory) =>
+        path.startsWith(directory),
+      ));
   const hasLiteralPath = (file, path) =>
-    references.get(file).literalPaths.has(path);
+    sourceOf(file).includes(path) && referencesFor(file).literalPaths.has(path);
   const names = (file, paths, matches = mentionsPath) =>
     paths.some((path) => matches(file, path));
 
@@ -599,12 +634,7 @@ export function traceAffectedTests({ files, snapshot }) {
       scanned = reached.size;
       for (const helper of helpers) {
         if (reached.has(helper)) continue;
-        if (
-          references
-            .get(helper)
-            .imports.some((target) => reached.has(target)) ||
-          names(helper, namedReached, matches)
-        )
+        if (importsAny(helper, reached) || names(helper, namedReached, matches))
           reached.add(helper);
       }
     }
@@ -623,8 +653,7 @@ export function traceAffectedTests({ files, snapshot }) {
     }
   }
   for (const test of tests)
-    if (references.get(test).imports.some((target) => affected.has(target)))
-      select(test, "imports");
+    if (importsAny(test, affected)) select(test, "imports");
   const named = (reached) => [
     ...new Set([...files, ...[...reached].filter(isNamedTarget)]),
   ];
@@ -633,9 +662,7 @@ export function traceAffectedTests({ files, snapshot }) {
     const reached = throughHelpers([path], hasLiteralPath);
     const paths = [...reached].filter(isNamedTarget);
     return tests.some(
-      (test) =>
-        references.get(test).imports.some((target) => reached.has(target)) ||
-        names(test, paths, hasLiteralPath),
+      (test) => importsAny(test, reached) || names(test, paths, hasLiteralPath),
     );
   };
 
@@ -680,15 +707,13 @@ export function traceAffectedTests({ files, snapshot }) {
   );
   if (changedOwners.size) {
     const launchers = throughHelpers(
-      helpers.filter((path) =>
-        LAUNCHES_BUILT_RUNTIME.test(sources.get(path) ?? ""),
-      ),
+      helpers.filter((path) => LAUNCHES_BUILT_RUNTIME.test(sourceOf(path))),
     );
     for (const test of tests) {
-      const targets = references.get(test).imports;
+      const targets = candidateImports(test, changedOwners);
       if (
-        targets.some((target) => changedOwners.has(posix.dirname(target))) &&
-        (LAUNCHES_BUILT_RUNTIME.test(sources.get(test) ?? "") ||
+        targets?.some((target) => changedOwners.has(posix.dirname(target))) &&
+        (LAUNCHES_BUILT_RUNTIME.test(sourceOf(test)) ||
           targets.some((target) => launchers.has(target)))
       )
         select(test, "built");
@@ -701,7 +726,7 @@ export function traceAffectedTests({ files, snapshot }) {
       if (
         posix.dirname(test) === posix.dirname(path) &&
         (test.startsWith(`${stem}.`) ||
-          /\breaddir(?:Sync)?\s*\(/u.test(sources.get(test) ?? ""))
+          /\breaddir(?:Sync)?\s*\(/u.test(sourceOf(test)))
       )
         select(test, "beside");
   }

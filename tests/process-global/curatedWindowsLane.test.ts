@@ -6,7 +6,10 @@ import { describe, expect, it } from "vitest";
 
 import { parse } from "yaml";
 import { z } from "zod";
-import { conditionValue } from "../support/workflowSteps.js";
+import {
+  conditionValue,
+  stepConditionValue,
+} from "../support/workflowSteps.js";
 
 const PORTABLE_PACKAGE_TESTS = [
   "tests/boundary/filesystem/mcpRegistryPublication.test.ts",
@@ -25,6 +28,7 @@ const workflowSchema = z.object({
   jobs: z.record(
     z.string(),
     z.object({
+      outputs: z.object({ windows_suites: z.string().optional() }).optional(),
       strategy: z.unknown().optional(),
       steps: z
         .array(
@@ -32,7 +36,11 @@ const workflowSchema = z.object({
             id: z.string().optional(),
             name: z.string().optional(),
             env: z
-              .object({ REA_CI_WINDOWS_CURATED: z.string().optional() })
+              .object({
+                REA_CI_WINDOWS_CURATED: z.string().optional(),
+                CI_CURATED_WINDOWS_SELECTION: z.string().optional(),
+                NODE_COMPILE_CACHE: z.string().optional(),
+              })
               .optional(),
             if: z.unknown().optional(),
             run: z.string().optional(),
@@ -256,14 +264,20 @@ it("schedules Windows capability, compiler, installed package, and portable chec
       matrix: z.object({ suite: z.string() }),
     })
     .parse(job?.strategy);
-  for (const [packageLane, suites] of [
-    ["true", ["capabilities", "package", "portable", "typecheck"]],
-    ["false", ["capabilities"]],
+  expect(workflow.jobs.changes?.outputs?.windows_suites).toBe(
+    "${{ steps.plan.outputs.windows_suites }}",
+  );
+  for (const suites of [
+    ["capabilities", "package", "portable", "typecheck"],
+    ["capabilities", "package", "typecheck"],
+    ["capabilities"],
   ] as const) {
     expect(
       conditionValue(strategy.matrix.suite, {
         fromJSON: JSON.parse,
-        needs: { changes: { outputs: { package: packageLane } } },
+        needs: {
+          changes: { outputs: { windows_suites: JSON.stringify(suites) } },
+        },
       }),
     ).toEqual(suites);
   }
@@ -275,11 +289,25 @@ it("schedules Windows capability, compiler, installed package, and portable chec
   expect(conditionOf("tests/process-global/runnerCancellation.test.ts")).toBe(
     curatedCapabilities,
   );
-  expect(
-    conditionOf("node scripts/ci/test-group.mjs windows-selected 1/1"),
-  ).toBe(
-    "matrix.suite == 'capabilities' && needs.build.outputs.windows_test_selection != ''",
-  );
+  const affected = z
+    .string()
+    .parse(conditionOf("node scripts/ci/test-group.mjs windows-selected 1/1"));
+  for (const [suite, selection, outcome, passed, run] of [
+    ["capabilities", "selected", "success", "true", false],
+    ["capabilities", "selected", "success", "", true],
+    ["capabilities", "selected", "skipped", "", true],
+    ["capabilities", "selected", "skipped", "true", true],
+    ["capabilities", "", "success", "", false],
+    ["portable", "selected", "skipped", "", false],
+  ] as const) {
+    expect(
+      stepConditionValue(affected, {
+        matrix: { suite },
+        needs: { build: { outputs: { windows_test_selection: selection } } },
+        steps: { curated: { outcome, outputs: { selection_passed: passed } } },
+      }),
+    ).toBe(run);
+  }
   const portableCommandSteps = steps.filter((step) =>
     step.run?.includes("tests/process-global/portableCommand.test.ts"),
   );
@@ -289,8 +317,23 @@ it("schedules Windows capability, compiler, installed package, and portable chec
   expect(
     steps.filter((step) => step.env?.REA_CI_WINDOWS_CURATED === "1"),
   ).toEqual(portableCommandSteps);
-  expect(portableCommandSteps[0]?.name).toBe(
-    "Run curated Windows capability tests",
+  expect(
+    steps.filter((step) => step.env?.NODE_COMPILE_CACHE !== undefined),
+  ).toEqual(portableCommandSteps);
+  expect(portableCommandSteps[0]).toMatchObject({
+    id: "curated",
+    name: "Run curated Windows capability tests",
+    env: {
+      NODE_COMPILE_CACHE: "${{ runner.temp }}/vitest-bytecode",
+      CI_CURATED_WINDOWS_SELECTION:
+        "${{ needs.build.outputs.windows_test_selection }}",
+    },
+  });
+  expect(portableCommandSteps[0]?.run).toContain(
+    "--reporter=./scripts/ci/test-timing-reporter.mjs",
+  );
+  expect(portableCommandSteps[0]?.run).toMatch(
+    /\nif \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}.*\$report\.selectionPassed -is \[bool\] -and \$report\.selectionPassed.*'selection_passed=true' >> \$env:GITHUB_OUTPUT/su,
   );
   expect(portableCommandSteps[0]?.run).toMatch(
     /^npx vitest run .*\btests\/process-global\/portableCommand\.test\.ts\b/u,
@@ -306,16 +349,18 @@ it("schedules Windows capability, compiler, installed package, and portable chec
   expect(conditionOf("node scripts/verify-windows-package.mjs")).toBe(
     "matrix.suite == 'package'",
   );
-  expect(
-    steps
-      .filter((step) => step.if === "matrix.suite == 'portable'")
-      .map((step) => step.name),
-  ).toEqual([
+  const portableSteps = steps.filter(
+    (step) => step.if === "matrix.suite == 'portable'",
+  );
+  expect(portableSteps.map((step) => step.name)).toEqual([
     "Prepare portable runtime",
     "Verify portable runtime with Windows PowerShell 5.1",
     "Verify portable runtime with PowerShell 7",
     "Verify portable runtime from a UNC share",
   ]);
+  expect(portableSteps.some((step) => step.run?.includes(".test.ts"))).toBe(
+    false,
+  );
   expect(conditionOf("tests/boundary/process/sourceMapUncHosts.test.ts")).toBe(
     "matrix.suite == 'package'",
   );

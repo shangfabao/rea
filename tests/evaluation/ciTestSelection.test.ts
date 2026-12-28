@@ -161,6 +161,20 @@ it("traces relative Vitest imports through helpers and type arguments", () => {
   expect(selectedFiles(result)).toEqual([direct, actual, mocked]);
 });
 
+it("revisits earlier helpers as encoded imports reach new module names", () => {
+  const changed = "src/domain/input.ts";
+  const consumer = "tests/evaluation/consumer.test.ts";
+  const result = plan([changed], {
+    [changed]: "",
+    [consumer]: 'import "../support/wrapper.mjs";',
+    "tests/support/wrapper.mts": 'export { read } from "./reader.mjs";',
+    "tests/support/reader.mts":
+      'export { read } from "../../src/domain/%69nput.js";',
+    "tests/evaluation/unrelated.test.ts": 'import "../other/wrapper.mjs";',
+  });
+  expect(selectedFiles(result)).toEqual([consumer]);
+});
+
 it("selects the policy tests for changes to the pull request title workflow", () => {
   const workflow = ".github/workflows/pr-title.yml";
   const titles = "tests/boundary/filesystem/ciPrEvents.test.ts";
@@ -188,6 +202,41 @@ it("selects the policy tests for changes to the pull request title workflow", ()
     plan([workflow, ".github/workflows/ci.yml"], sources),
     "Input is not traced to tests: .github/workflows/ci.yml",
   );
+});
+
+it.each([
+  "scripts/ci/coverage-files-reporter.mjs",
+  "scripts/ci/coverage-merge-provider.mjs",
+])("selects the full-coverage report tests for %s", (path) => {
+  const owners = [
+    "tests/boundary/filesystem/ciChangeScope.test.ts",
+    "tests/boundary/filesystem/ciCoverageReports.test.ts",
+    "tests/boundary/filesystem/ciFeedback.test.ts",
+    "tests/boundary/filesystem/ciRequiredLanes.test.ts",
+    "tests/boundary/filesystem/ciTestReports.test.ts",
+  ];
+  const tests = Object.fromEntries(owners.map((test) => [test, ""]));
+  const sources = {
+    ...tests,
+    [path]: "",
+    "tests/boundary/filesystem/unrelated.test.ts": "",
+  };
+  expect(selectedFiles(plan([path], sources))).toEqual(owners);
+  expectFullPlan(plan([path], tests), `Missing coverage reporter ${path}`);
+  for (const owner of owners) {
+    const { [owner]: _missing, ...remaining } = sources;
+    expectFullPlan(
+      plan([path], remaining),
+      `Missing test owner ${owner} for ${path}`,
+    );
+  }
+  for (const shared of [
+    "scripts/ci/coverage-blob-reporter.mjs",
+    "scripts/ci/coverage-ranges.mjs",
+    "scripts/ci/junit-reporter.mjs",
+    "scripts/ci/test-timing-reporter.mjs",
+  ])
+    expectFullPlan(plan([path, shared], sources), `Shared boundary: ${shared}`);
 });
 
 it("selects a registry guard when a named test changes or moves", () => {
@@ -270,6 +319,10 @@ it("selects tests that start the built runtime beside a changed presentation own
     "tests/fixtures/wrapper.ts": 'read("tests/fixtures/router.ts");',
     "tests/fixtures/router.ts": 'read("tests/fixtures/client.ts");',
     "tests/fixtures/client.ts": 'import "../support/launch.js";',
+    "src/server/sibling.test.ts":
+      'import "./recovery.js"; resolve("dist/main.js");',
+    "tests/boundary/mcp/encoded.test.ts":
+      'import "../../../src/%73erver/recovery.js"; resolve("dist/main.js");',
     "tests/boundary/mcp/direct.test.ts":
       'import "../../../src/server/recovery.js"; resolve("dist/main.js");',
     "tests/boundary/mcp/helper.test.ts":
@@ -286,7 +339,9 @@ it("selects tests that start the built runtime beside a changed presentation own
       'import { Ajv2020 } from "ajv/dist/2020.js"; import "../../../src/server/recovery.js";',
   };
   expect(selectedFiles(plan(["src/server/Core.ts"], sources))).toEqual([
+    "src/server/sibling.test.ts",
     "tests/boundary/mcp/direct.test.ts",
+    "tests/boundary/mcp/encoded.test.ts",
     "tests/boundary/mcp/helper.test.ts",
     "tests/boundary/mcp/joined.test.ts",
     "tests/boundary/mcp/named.test.ts",
