@@ -11,20 +11,25 @@ const workflow = z.object({
 
 it("keeps package, build and fixture inputs for runtime verifier checkouts", async () => {
   const rules = new Set<string>();
-  for (const job of [
-    "ghidra-bridge-sources",
-    "real-agentenv",
-    "real-apk-signature",
-    "real-binary-layout",
-    "real-browser",
-    "real-go-binary",
-    "real-javascript-recovery",
-    "real-recorded-crash",
-    "real-web-network-captures",
-    "real-web-runtime",
-    "real-web-source-map",
-  ]) {
-    const { jobs } = workflow.parse(await readWorkflow(`${job}.yml`));
+  for (const [file, job = file] of [
+    ["ghidra-bridge-sources"],
+    ["real-agentenv"],
+    ["real-apk-signature"],
+    ["real-binary-layout"],
+    ["real-browser"],
+    ["real-cutter", "cutter-upstream"],
+    ["real-ghidra-windows", "verify"],
+    ["real-go-binary"],
+    ["real-hopper", "verify"],
+    ["real-hopper-linux", "clean-setup"],
+    ["real-hopper-linux", "verify"],
+    ["real-javascript-recovery"],
+    ["real-recorded-crash"],
+    ["real-web-network-captures"],
+    ["real-web-runtime"],
+    ["real-web-source-map"],
+  ] as const) {
+    const { jobs } = workflow.parse(await readWorkflow(`${file}.yml`));
     const steps = jobs[job]!.steps;
     const checkouts = steps.filter((step) =>
       step.uses?.startsWith("actions/checkout@"),
@@ -62,8 +67,12 @@ it("keeps package, build and fixture inputs for runtime verifier checkouts", asy
     "scripts/prepare.mjs",
     "scripts/verify-browser-runtime.mjs",
     "src/main.ts",
+    "tests/conformance/c/arm.c",
     "tests/conformance/ghidra/fixture-toolchain.mjs",
     "tests/conformance/ghidra/loader-relocation.c",
+    "tests/conformance/napi/fixture.c",
+    "tests/conformance/objc/fixture.m",
+    "tests/conformance/swift/fixture.swift",
     "tests/fixtures/historicalHar.ts",
     "tsconfig.build.json",
     "turbo.json",
@@ -72,9 +81,15 @@ it("keeps package, build and fixture inputs for runtime verifier checkouts", asy
   const root = await createTestTempDirectory("rea-provider-checkout-");
   const selected = await sparseCheckoutFiles(root, [...rules][0]!, [
     ...inputs,
+    "CHANGELOG.md",
     "docs/releases/notes.json",
+    "scripts/test-website.py",
+    "scripts/verify/advertised-schemas/tools/example.json",
     "src/domain/unrelated.test.ts",
     "tests/acceptance/unrelated.test.ts",
+    "tests/conformance/ghidra/unrelated.test.ts",
+    "tests/fixtures/unrelated.ts",
+    "tests/support/unrelated.ts",
     "website/worker.mjs",
   ]);
   expect(selected).toEqual([...inputs].toSorted());
